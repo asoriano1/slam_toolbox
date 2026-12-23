@@ -111,6 +111,7 @@ bool MapSaver::saveMapCallback(
     int rc = system(
       ("ros2 run nav2_map_server map_saver_cli -f " + intensity_name + " -t " +
       intensity_map_name_ + " --mode raw --ros-args -p map_subscribe_transient_local:=true" +
+      " -p save_map_timeout:=5.0" +
       set_namespace).c_str());
     if (rc != 0) {
       response->result = response->RESULT_UNDEFINED_FAILURE;

@@ -675,8 +675,12 @@ bool SlamToolbox::updateMap()
 {
   const bool publish_occupancy =
     sst_ && sst_->is_activated() && sst_->get_subscription_count() > 0;
+  // The intensity map is published together with the occupancy map (which the map saver
+  // keeps subscribed) so that its transient-local cache always holds the latest layer: a
+  // late subscriber such as map_saver_cli then receives it immediately.
   const bool publish_intensity =
-    ssti_ && ssti_->is_activated() && ssti_->get_subscription_count() > 0;
+    ssti_ && ssti_->is_activated() &&
+    (publish_occupancy || ssti_->get_subscription_count() > 0);
   if (!publish_occupancy && !publish_intensity) {
     return true;
   }
