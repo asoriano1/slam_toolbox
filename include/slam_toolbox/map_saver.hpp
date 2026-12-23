@@ -33,8 +33,10 @@ namespace map_saver
 class MapSaver
 {
 public:
+  // intensity_map_name: topic of the intensity map, saved next to the occupancy map
+  // (as <name>_intensity, raw mode). Empty to disable.
   template<class NodeT>
-  MapSaver(NodeT node, const std::string & map_name);
+  MapSaver(NodeT node, const std::string & map_name, const std::string & intensity_map_name = "");
 
 protected:
   bool saveMapCallback(
@@ -47,7 +49,7 @@ private:
   std::string namespace_str_;
   rclcpp::Service<slam_toolbox::srv::SaveMap>::SharedPtr server_;
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr sub_;
-  std::string service_name_, map_name_;
+  std::string service_name_, map_name_, intensity_map_name_;
   bool received_map_;
 };
 

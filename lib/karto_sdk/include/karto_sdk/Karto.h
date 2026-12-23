@@ -36,6 +36,7 @@
 #include <boost/serialization/vector.hpp>
 #include <boost/serialization/string.hpp>
 #include <boost/serialization/array.hpp>
+#include <boost/serialization/version.hpp>
 #include <boost/version.hpp>
 
 #include <string>
@@ -4623,7 +4624,8 @@ public:
     Grid * pGrid = CreateGrid(GetWidth(), GetHeight(), GetResolution());
     pGrid->GetCoordinateConverter()->SetOffset(GetCoordinateConverter()->GetOffset());
 
-    memcpy(pGrid->GetDataPointer(), GetDataPointer(), GetDataSize());
+    // GetDataSize() is a number of cells, not bytes
+    memcpy(pGrid->GetDataPointer(), GetDataPointer(), GetDataSize() * sizeof(T));
 
     return pGrid;
   }
@@ -5193,6 +5195,11 @@ private:
 typedef std::vector<kt_double> RangeReadingsVector;
 
 /**
+ * Type declaration of intensity readings vector
+ */
+typedef std::vector<kt_double> IntensityReadingsVector;
+
+/**
  * LaserRangeScan representing the range readings from a laser range finder sensor.
  */
 class LaserRangeScan : public SensorData
@@ -5215,6 +5222,8 @@ public:
   }
 
   LaserRangeScan()
+  : m_pRangeReadings(NULL),
+    m_NumberOfRangeReadings(0)
   {
   }
 
@@ -5231,6 +5240,25 @@ public:
     assert(rSensorName.ToString() != "");
 
     SetRangeReadings(rRangeReadings);
+  }
+
+  /**
+   * Constructs a scan from the given sensor with the given range and intensity readings
+   * @param rSensorName
+   * @param rRangeReadings
+   * @param rIntensityReadings one value per range reading (ignored if sizes differ)
+   */
+  LaserRangeScan(
+    const Name & rSensorName, const RangeReadingsVector & rRangeReadings,
+    const IntensityReadingsVector & rIntensityReadings)
+  : SensorData(rSensorName),
+    m_pRangeReadings(NULL),
+    m_NumberOfRangeReadings(0)
+  {
+    assert(rSensorName.ToString() != "");
+
+    SetRangeReadings(rRangeReadings);
+    SetIntensityReadings(rIntensityReadings);
   }
 
   /**
@@ -5298,6 +5326,37 @@ public:
   }
 
   /**
+   * Sets the intensity readings for this scan. They must be aligned with the range
+   * readings (same size); otherwise they are discarded and the scan has no intensities.
+   * @param rIntensityReadings
+   */
+  inline void SetIntensityReadings(const IntensityReadingsVector & rIntensityReadings)
+  {
+    if (rIntensityReadings.size() != m_NumberOfRangeReadings) {
+      m_IntensityReadings.clear();
+      return;
+    }
+    m_IntensityReadings.assign(rIntensityReadings.begin(), rIntensityReadings.end());
+  }
+
+  /**
+   * Whether this scan carries intensity readings
+   */
+  inline kt_bool HasIntensityReadings() const
+  {
+    return !m_IntensityReadings.empty();
+  }
+
+  /**
+   * Gets the intensity readings of this scan
+   * @return pointer to GetNumberOfRangeReadings() values, or NULL if the scan has no intensities
+   */
+  inline const kt_float * GetIntensityReadings() const
+  {
+    return m_IntensityReadings.empty() ? NULL : m_IntensityReadings.data();
+  }
+
+  /**
    * Gets the laser range finder sensor that generated this scan
    * @return laser range finder sensor of this scan
    */
@@ -5322,6 +5381,8 @@ private:
 private:
   kt_double * m_pRangeReadings;
   kt_int32u m_NumberOfRangeReadings;
+  // Optional, aligned with m_pRangeReadings. Stored as float to limit pose-graph size.
+  std::vector<kt_float> m_IntensityReadings;
 
   friend class boost::serialization::access;
   template<class Archive>
@@ -5334,6 +5395,13 @@ private:
       m_pRangeReadings = new kt_double[m_NumberOfRangeReadings];
     }
     ar & boost::serialization::make_array<kt_double>(m_pRangeReadings, m_NumberOfRangeReadings);
+
+    // Class version 1 added intensities; pose graphs saved before still load (version 0).
+    if (version >= 1) {
+      ar & BOOST_SERIALIZATION_NVP(m_IntensityReadings);
+    } else if (Archive::is_loading::value) {
+      m_IntensityReadings.clear();
+    }
   }
 };    // LaserRangeScan
 
@@ -5421,6 +5489,17 @@ public:
    */
   LocalizedRangeScan(const Name & rSensorName, const RangeReadingsVector & rReadings)
   : LaserRangeScan(rSensorName, rReadings),
+    m_IsDirty(true)
+  {
+  }
+
+  /**
+   * Constructs a range scan from the given range finder with the given range and intensity readings
+   */
+  LocalizedRangeScan(
+    const Name & rSensorName, const RangeReadingsVector & rReadings,
+    const IntensityReadingsVector & rIntensities)
+  : LaserRangeScan(rSensorName, rReadings, rIntensities),
     m_IsDirty(true)
   {
   }
@@ -5890,6 +5969,30 @@ private:
 /**
  * Occupancy grid definition. See GridStates for possible grid values.
  */
+/**
+ * How the intensity readings that end in a cell are combined
+ */
+typedef enum
+{
+  IntensityStrategy_Mean = 0,
+  IntensityStrategy_Max = 1,
+  IntensityStrategy_Latest = 2
+} IntensityStrategy;
+
+/**
+ * Configuration of the optional intensity (reflectivity) layer of an OccupancyGrid
+ */
+struct IntensityGridConfig
+{
+  kt_bool enabled = false;
+  // readings are clamped to [minIntensity, maxIntensity] and normalized to [0, 1] with this range
+  kt_double minIntensity = 0.0;
+  kt_double maxIntensity = 255.0;
+  // minimum number of readings that must end in a cell for its intensity to be reported
+  kt_int32u minCount = 1;
+  IntensityStrategy strategy = IntensityStrategy_Mean;
+};
+
 class OccupancyGrid : public Grid<kt_int8u>
 {
   friend class CellUpdater;
@@ -5909,6 +6012,8 @@ public:
   : Grid<kt_int8u>(width, height),
     m_pCellPassCnt(Grid<kt_int32u>::CreateGrid(0, 0, resolution)),
     m_pCellHitsCnt(Grid<kt_int32u>::CreateGrid(0, 0, resolution)),
+    m_pCellIntensity(NULL),
+    m_pCellIntensityCnt(NULL),
     m_pCellUpdater(NULL)
   {
     m_pCellUpdater = new CellUpdater(this);
@@ -5933,6 +6038,8 @@ public:
 
     delete m_pCellPassCnt;
     delete m_pCellHitsCnt;
+    delete m_pCellIntensity;
+    delete m_pCellIntensityCnt;
 
     delete m_pMinPassThrough;
     delete m_pOccupancyThreshold;
@@ -5964,6 +6071,35 @@ public:
   }
 
   /**
+   * Create an occupancy grid, with an intensity layer, from the given scans
+   * @param rScans
+   * @param resolution
+   * @param min_pass_through
+   * @param occupancy_threshold
+   * @param rIntensityConfig intensity layer configuration (layer only built if enabled)
+   */
+  static OccupancyGrid * CreateFromScans(
+    const LocalizedRangeScanVector & rScans,
+    kt_double resolution, kt_int32u min_pass_through, kt_double occupancy_threshold,
+    const IntensityGridConfig & rIntensityConfig)
+  {
+    if (rScans.empty()) {
+      return NULL;
+    }
+
+    kt_int32s width, height;
+    Vector2<kt_double> offset;
+    ComputeDimensions(rScans, resolution, width, height, offset);
+    OccupancyGrid * pOccupancyGrid = new OccupancyGrid(width, height, offset, resolution);
+    pOccupancyGrid->SetMinPassThrough(min_pass_through);
+    pOccupancyGrid->SetOccupancyThreshold(occupancy_threshold);
+    pOccupancyGrid->SetIntensityConfig(rIntensityConfig);
+    pOccupancyGrid->CreateFromScans(rScans);
+
+    return pOccupancyGrid;
+  }
+
+  /**
    * Make a clone
    * @return occupancy grid clone
    */
@@ -5976,10 +6112,64 @@ public:
     memcpy(pOccupancyGrid->GetDataPointer(), GetDataPointer(), GetDataSize());
 
     pOccupancyGrid->GetCoordinateConverter()->SetSize(GetCoordinateConverter()->GetSize());
+    delete pOccupancyGrid->m_pCellPassCnt;
+    delete pOccupancyGrid->m_pCellHitsCnt;
     pOccupancyGrid->m_pCellPassCnt = m_pCellPassCnt->Clone();
     pOccupancyGrid->m_pCellHitsCnt = m_pCellHitsCnt->Clone();
+    pOccupancyGrid->m_IntensityConfig = m_IntensityConfig;
+    if (m_pCellIntensity != NULL) {
+      pOccupancyGrid->m_pCellIntensity = m_pCellIntensity->Clone();
+      pOccupancyGrid->m_pCellIntensityCnt = m_pCellIntensityCnt->Clone();
+    }
 
     return pOccupancyGrid;
+  }
+
+  /**
+   * Configures the intensity layer. Must be called before adding scans.
+   * @param rConfig
+   */
+  void SetIntensityConfig(const IntensityGridConfig & rConfig)
+  {
+    m_IntensityConfig = rConfig;
+    if (m_IntensityConfig.maxIntensity <= m_IntensityConfig.minIntensity) {
+      throw Exception("Intensity layer: maxIntensity must be greater than minIntensity");
+    }
+    if (m_IntensityConfig.enabled && m_pCellIntensity == NULL) {
+      kt_double resolution = 1.0 / GetCoordinateConverter()->GetScale();
+      m_pCellIntensity = Grid<kt_float>::CreateGrid(0, 0, resolution);
+      m_pCellIntensityCnt = Grid<kt_int32u>::CreateGrid(0, 0, resolution);
+    }
+  }
+
+  /**
+   * Whether this grid has an intensity layer
+   */
+  inline kt_bool HasIntensity() const
+  {
+    return m_IntensityConfig.enabled && m_pCellIntensity != NULL;
+  }
+
+  /**
+   * Gets the normalized intensity of a cell
+   * @param index cell index (as given by GridIndex)
+   * @return intensity in [0, 1], or a negative value if unknown (no layer or too few readings)
+   */
+  kt_double GetCellIntensity(kt_int32s index) const
+  {
+    if (!HasIntensity()) {
+      return -1.0;
+    }
+    kt_int32u count = m_pCellIntensityCnt->GetDataPointer()[index];
+    if (count == 0 || count < m_IntensityConfig.minCount) {
+      return -1.0;
+    }
+    kt_double value = m_pCellIntensity->GetDataPointer()[index];
+    if (m_IntensityConfig.strategy == IntensityStrategy_Mean) {
+      value /= static_cast<kt_double>(count);
+    }
+    return (value - m_IntensityConfig.minIntensity) /
+           (m_IntensityConfig.maxIntensity - m_IntensityConfig.minIntensity);
   }
 
   /**
@@ -6129,6 +6319,15 @@ protected:
     m_pCellHitsCnt->Resize(GetWidth(), GetHeight());
     m_pCellHitsCnt->GetCoordinateConverter()->SetOffset(GetCoordinateConverter()->GetOffset());
 
+    if (m_pCellIntensity != NULL) {
+      m_pCellIntensity->Resize(GetWidth(), GetHeight());
+      m_pCellIntensity->GetCoordinateConverter()->SetOffset(
+        GetCoordinateConverter()->GetOffset());
+      m_pCellIntensityCnt->Resize(GetWidth(), GetHeight());
+      m_pCellIntensityCnt->GetCoordinateConverter()->SetOffset(
+        GetCoordinateConverter()->GetOffset());
+    }
+
     const_forEach(LocalizedRangeScanVector, &rScans)
     {
       if (*iter == nullptr) {
@@ -6159,6 +6358,8 @@ protected:
     Vector2<kt_double> scanPosition = pScan->GetSensorPose().GetPosition();
     // get scan point readings
     const PointVectorDouble & rPointReadings = pScan->GetPointReadings(false);
+    // optional intensities, aligned with the unfiltered point readings
+    const kt_float * pIntensities = HasIntensity() ? pScan->GetIntensityReadings() : NULL;
 
     kt_bool isAllInMap = true;
 
@@ -6186,6 +6387,10 @@ protected:
       kt_bool isInMap = RayTrace(scanPosition, point, isEndPointValid, doUpdate);
       if (!isInMap) {
         isAllInMap = false;
+      }
+
+      if (pIntensities != NULL && isEndPointValid) {
+        AddIntensity(point, pIntensities[pointIndex]);
       }
 
       pointIndex++;
@@ -6240,6 +6445,40 @@ protected:
   }
 
   /**
+   * Accumulates an intensity reading in the cell that contains the given (end) point
+   * @param rWorldPoint
+   * @param intensity raw sensor intensity
+   */
+  void AddIntensity(const Vector2<kt_double> & rWorldPoint, kt_double intensity)
+  {
+    if (std::isnan(intensity)) {
+      return;
+    }
+    Vector2<kt_int32s> gridPoint = m_pCellIntensity->WorldToGrid(rWorldPoint);
+    if (!m_pCellIntensity->IsValidGridIndex(gridPoint)) {
+      return;
+    }
+    kt_int32s index = m_pCellIntensity->GridIndex(gridPoint, false);
+    kt_float value = static_cast<kt_float>(math::Clip(
+        intensity, m_IntensityConfig.minIntensity, m_IntensityConfig.maxIntensity));
+    kt_float & rCell = m_pCellIntensity->GetDataPointer()[index];
+    kt_int32u & rCount = m_pCellIntensityCnt->GetDataPointer()[index];
+    switch (m_IntensityConfig.strategy) {
+      case IntensityStrategy_Max:
+        rCell = rCount == 0 ? value : std::max(rCell, value);
+        break;
+      case IntensityStrategy_Latest:
+        rCell = value;
+        break;
+      case IntensityStrategy_Mean:
+      default:
+        rCell += value;  // running sum, divided by the count when read
+        break;
+    }
+    rCount++;
+  }
+
+  /**
    * Updates a single cell's value based on the given counters
    * @param pCell
    * @param cellPassCnt
@@ -6289,6 +6528,10 @@ protected:
     Grid<kt_int8u>::Resize(width, height);
     m_pCellPassCnt->Resize(width, height);
     m_pCellHitsCnt->Resize(width, height);
+    if (m_pCellIntensity != NULL) {
+      m_pCellIntensity->Resize(width, height);
+      m_pCellIntensityCnt->Resize(width, height);
+    }
   }
 
 protected:
@@ -6301,6 +6544,22 @@ protected:
    * Counters of number of times a beam ended at a cell
    */
   Grid<kt_int32u> * m_pCellHitsCnt;
+
+  /**
+   * Intensity accumulator of the beams that ended at a cell (sum, max or latest
+   * depending on the strategy). NULL unless the intensity layer is enabled.
+   */
+  Grid<kt_float> * m_pCellIntensity;
+
+  /**
+   * Number of intensity readings accumulated in a cell. NULL unless the layer is enabled.
+   */
+  Grid<kt_int32u> * m_pCellIntensityCnt;
+
+  /**
+   * Intensity layer configuration
+   */
+  IntensityGridConfig m_IntensityConfig;
 
 private:
   /**
@@ -7023,6 +7282,8 @@ BOOST_CLASS_EXPORT_KEY(karto::Name);
 BOOST_CLASS_EXPORT_KEY(karto::SensorData);
 BOOST_CLASS_EXPORT_KEY(karto::LocalizedRangeScan);
 BOOST_CLASS_EXPORT_KEY(karto::LaserRangeScan);
+// version 1: optional intensity readings
+BOOST_CLASS_VERSION(karto::LaserRangeScan, 1);
 BOOST_CLASS_EXPORT_KEY(karto::LaserRangeFinder);
 BOOST_CLASS_EXPORT_KEY(karto::CustomData);
 BOOST_CLASS_EXPORT_KEY(karto::Module);

@@ -26,9 +26,11 @@ namespace map_saver
 
 /*****************************************************************************/
 template<class NodeT>
-MapSaver::MapSaver(NodeT node, const std::string & map_name)
+MapSaver::MapSaver(
+  NodeT node, const std::string & map_name,
+  const std::string & intensity_map_name)
 : logger_(node->get_logger()), namespace_str_(node->get_namespace()),
-  map_name_(map_name), received_map_(false)
+  map_name_(map_name), intensity_map_name_(intensity_map_name), received_map_(false)
 /*****************************************************************************/
 {
   server_ = node->template create_service<slam_toolbox::srv::SaveMap>(
@@ -100,12 +102,29 @@ bool MapSaver::saveMapCallback(
     }
   }
 
+  if (!intensity_map_name_.empty() && response->result == response->RESULT_SUCCESS) {
+    // Raw mode keeps the [0, 100] intensity values (and -1 as unknown) through save/load.
+    const std::string intensity_name = (name != "" ? name : std::string("map")) + "_intensity";
+    RCLCPP_INFO(
+      logger_,
+      "SlamToolbox: Saving intensity map as %s.", intensity_name.c_str());
+    int rc = system(
+      ("ros2 run nav2_map_server map_saver_cli -f " + intensity_name + " -t " +
+      intensity_map_name_ + " --mode raw --ros-args -p map_subscribe_transient_local:=true" +
+      set_namespace).c_str());
+    if (rc != 0) {
+      response->result = response->RESULT_UNDEFINED_FAILURE;
+    }
+  }
+
   rclcpp::sleep_for(std::chrono::seconds(1));
   return true;
 }
 
 // explicit instantiation for the supported template types
-template MapSaver::MapSaver(rclcpp::Node::SharedPtr, const std::string &);
-template MapSaver::MapSaver(rclcpp_lifecycle::LifecycleNode::SharedPtr, const std::string &);
+template MapSaver::MapSaver(
+  rclcpp::Node::SharedPtr, const std::string &, const std::string &);
+template MapSaver::MapSaver(
+  rclcpp_lifecycle::LifecycleNode::SharedPtr, const std::string &, const std::string &);
 
 }  // namespace map_saver

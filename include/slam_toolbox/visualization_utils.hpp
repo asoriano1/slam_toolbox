@@ -105,6 +105,39 @@ inline visualization_msgs::msg::InteractiveMarker toInteractiveMarker(
   return int_marker;
 }
 
+// Intensity map: same geometry as the occupancy map. Occupied cells with enough
+// readings hold the normalized intensity in [0, 100]; every other cell is -1 (unknown).
+inline void toNavIntensityMap(
+  const karto::OccupancyGrid * occ_grid,
+  nav_msgs::msg::OccupancyGrid & map)
+{
+  kt_int32s width = occ_grid->GetWidth();
+  kt_int32s height = occ_grid->GetHeight();
+  karto::Vector2<kt_double> offset =
+    occ_grid->GetCoordinateConverter()->GetOffset();
+
+  map.info.origin.position.x = offset.GetX();
+  map.info.origin.position.y = offset.GetY();
+  map.info.width = width;
+  map.info.height = height;
+  map.data.assign(map.info.width * map.info.height, -1);
+
+  for (kt_int32s y = 0; y < height; y++) {
+    for (kt_int32s x = 0; x < width; x++) {
+      const karto::Vector2<kt_int32s> cell(x, y);
+      if (occ_grid->GetValue(cell) != karto::GridStates_Occupied) {
+        continue;
+      }
+      const kt_double intensity = occ_grid->GetCellIntensity(occ_grid->GridIndex(cell, false));
+      if (intensity < 0.0) {
+        continue;
+      }
+      map.data[MAP_IDX(map.info.width, x, y)] =
+        static_cast<int8_t>(std::clamp(static_cast<int>(std::lround(100.0 * intensity)), 0, 100));
+    }
+  }
+}
+
 inline void toNavMap(
   const karto::OccupancyGrid * occ_grid,
   nav_msgs::msg::OccupancyGrid & map)

@@ -132,7 +132,7 @@ CallbackReturn SlamToolbox::on_configure(const rclcpp_lifecycle::State &)
   scan_holder_ = std::make_unique<laser_utils::ScanHolder>(lasers_);
   if (use_map_saver_) {
     map_saver_ = std::make_unique<map_saver::MapSaver>(shared_from_this(),
-        map_name_);
+        map_name_, intensity_map_name_);
   }
   closure_assistant_ =
     std::make_unique<loop_closure_assistant::LoopClosureAssistant>(
@@ -151,6 +151,9 @@ CallbackReturn SlamToolbox::on_activate(const rclcpp_lifecycle::State &)
 
   sst_->on_activate();
   sstm_->on_activate();
+  if (ssti_) {
+    ssti_->on_activate();
+  }
   pose_pub_->on_activate();
   reprocessing_transform_.setIdentity();
 
@@ -186,6 +189,9 @@ CallbackReturn SlamToolbox::on_deactivate(const rclcpp_lifecycle::State &)
   threads_.clear();
   sst_->on_deactivate();
   sstm_->on_deactivate();
+  if (ssti_) {
+    ssti_->on_deactivate();
+  }
   pose_pub_->on_deactivate();
 
   // reset interfaces
@@ -195,6 +201,7 @@ CallbackReturn SlamToolbox::on_deactivate(const rclcpp_lifecycle::State &)
   ssSerialize_.reset();
   ssPauseMeasurements_.reset();
   ssMap_.reset();
+  ssti_.reset();
   sstm_.reset();
   sst_.reset();
   pose_pub_.reset();
@@ -265,6 +272,7 @@ SlamToolbox::~SlamToolbox()
   ssSerialize_.reset();
   ssPauseMeasurements_.reset();
   ssMap_.reset();
+  ssti_.reset();
   sstm_.reset();
   sst_.reset();
   pose_pub_.reset();
@@ -341,6 +349,9 @@ void SlamToolbox::setParams()
     this->declare_parameter("map_name", map_name_);
   }
   map_name_ = this->get_parameter("map_name").as_string();
+
+  // the intensity map is configured by the mapper (enable_intensity_map), see setParams()
+  intensity_map_name_.clear();
 
   use_map_saver_ = true;
   if (!this->has_parameter("use_map_saver")) {
@@ -431,6 +442,15 @@ void SlamToolbox::setParams()
   }
 
   smapper_->configure(shared_from_this());
+  if (smapper_->getIntensityConfig().enabled) {
+    std::string intensity_map_name = map_name_ + "_intensity";
+    if (!this->has_parameter("intensity_map_name")) {
+      this->declare_parameter("intensity_map_name", intensity_map_name);
+    }
+    intensity_map_name_ = this->get_parameter("intensity_map_name").as_string();
+  } else {
+    intensity_map_name_.clear();
+  }
   if (!this->has_parameter("paused_new_measurements")) {
     this->declare_parameter("paused_new_measurements", false);
   }
@@ -448,6 +468,10 @@ void SlamToolbox::setROSInterfaces()
   sstm_ = this->create_publisher<nav_msgs::msg::MapMetaData>(
     map_name_ + "_metadata",
     rclcpp::QoS(rclcpp::KeepLast(1)).transient_local().reliable());
+  if (!intensity_map_name_.empty()) {
+    ssti_ = this->create_publisher<nav_msgs::msg::OccupancyGrid>(
+      intensity_map_name_, rclcpp::QoS(rclcpp::KeepLast(1)).transient_local().reliable());
+  }
   ssMap_ = this->create_service<nav_msgs::srv::GetMap>("slam_toolbox/dynamic_map",
       std::bind(&SlamToolbox::mapCallback, this, std::placeholders::_1,
       std::placeholders::_2, std::placeholders::_3));
@@ -649,7 +673,11 @@ LaserRangeFinder * SlamToolbox::getLaser(
 bool SlamToolbox::updateMap()
 /*****************************************************************************/
 {
-  if (!sst_ || !sst_->is_activated() || sst_->get_subscription_count() == 0) {
+  const bool publish_occupancy =
+    sst_ && sst_->is_activated() && sst_->get_subscription_count() > 0;
+  const bool publish_intensity =
+    ssti_ && ssti_->is_activated() && ssti_->get_subscription_count() > 0;
+  if (!publish_occupancy && !publish_intensity) {
     return true;
   }
   boost::mutex::scoped_lock lock(smapper_mutex_);
@@ -658,14 +686,25 @@ bool SlamToolbox::updateMap()
     return false;
   }
 
+  // the occupancy map is always converted: map_ also backs the dynamic_map service
   vis_utils::toNavMap(occ_grid, map_.map);
-
-  // publish map as current
   map_.map.header.stamp = scan_header.stamp;
-  sst_->publish(
-    std::move(std::make_unique<nav_msgs::msg::OccupancyGrid>(map_.map)));
-  sstm_->publish(
-    std::move(std::make_unique<nav_msgs::msg::MapMetaData>(map_.map.info)));
+
+  if (publish_occupancy) {
+    // publish map as current
+    sst_->publish(
+      std::move(std::make_unique<nav_msgs::msg::OccupancyGrid>(map_.map)));
+    sstm_->publish(
+      std::move(std::make_unique<nav_msgs::msg::MapMetaData>(map_.map.info)));
+  }
+
+  if (publish_intensity && occ_grid->HasIntensity()) {
+    auto intensity_map = std::make_unique<nav_msgs::msg::OccupancyGrid>();
+    intensity_map->header = map_.map.header;
+    intensity_map->info = map_.map.info;
+    vis_utils::toNavIntensityMap(occ_grid, *intensity_map);
+    ssti_->publish(std::move(intensity_map));
+  }
 
   delete occ_grid;
   occ_grid = nullptr;
@@ -746,9 +785,20 @@ LocalizedRangeScan * SlamToolbox::getLocalizedRangeScan(
   tf2::Transform tf_pose_transformed = reprocessing_transform_ * pose_original;
   Pose2 transformed_pose = smapper_->toKartoPose(tf_pose_transformed);
 
-  // create localized range scan
-  LocalizedRangeScan * range_scan = new LocalizedRangeScan(
-    laser->GetName(), readings);
+  // create localized range scan, with intensities if the intensity map is enabled
+  LocalizedRangeScan * range_scan = nullptr;
+  if (smapper_->getIntensityConfig().enabled) {
+    std::vector<kt_double> intensities = laser_utils::scanToIntensities(
+      *scan, lasers_[scan->header.frame_id].isInverted());
+    if (intensities.empty()) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+        "enable_intensity_map is set but scans on frame %s carry no intensities "
+        "(or their size differs from the ranges).", scan->header.frame_id.c_str());
+    }
+    range_scan = new LocalizedRangeScan(laser->GetName(), readings, intensities);
+  } else {
+    range_scan = new LocalizedRangeScan(laser->GetName(), readings);
+  }
   range_scan->SetOdometricPose(transformed_pose);
   range_scan->SetCorrectedPose(transformed_pose);
   range_scan->SetTime(rclcpp::Time(scan->header.stamp).nanoseconds()/1.e9);
@@ -1016,6 +1066,15 @@ void SlamToolbox::loadSerializedPoseGraph(
   // move the memory to our working dataset
   smapper_->setMapper(mapper.release());
   smapper_->configure(shared_from_this());
+  if (smapper_->getIntensityConfig().enabled) {
+    std::string intensity_map_name = map_name_ + "_intensity";
+    if (!this->has_parameter("intensity_map_name")) {
+      this->declare_parameter("intensity_map_name", intensity_map_name);
+    }
+    intensity_map_name_ = this->get_parameter("intensity_map_name").as_string();
+  } else {
+    intensity_map_name_.clear();
+  }
   dataset_.reset(dataset.release());
 
   if (!smapper_->getMapper()) {

@@ -56,6 +56,25 @@ inline std::vector<double> scanToReadings(
   return readings;
 }
 
+// Convert the intensities of a laser scan to a vector aligned with scanToReadings().
+// Returns an empty vector if the scan has no (or inconsistent) intensities.
+inline std::vector<double> scanToIntensities(
+  const sensor_msgs::msg::LaserScan & scan,
+  const bool & inverted)
+{
+  std::vector<double> intensities;
+  if (scan.intensities.size() != scan.ranges.size()) {
+    return intensities;
+  }
+  intensities.reserve(scan.intensities.size());
+  if (inverted) {
+    intensities.assign(scan.intensities.rbegin(), scan.intensities.rend());
+  } else {
+    intensities.assign(scan.intensities.begin(), scan.intensities.end());
+  }
+  return intensities;
+}
+
 // Store laser scanner information
 class LaserMetadata
 {

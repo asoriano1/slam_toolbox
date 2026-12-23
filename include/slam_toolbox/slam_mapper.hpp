@@ -63,8 +63,12 @@ public:
 
   void clearLocalizationBuffer();
 
+  // configuration of the optional intensity (reflectivity) map
+  const karto::IntensityGridConfig & getIntensityConfig() const;
+
 protected:
   std::unique_ptr<karto::Mapper> mapper_;
+  karto::IntensityGridConfig intensity_config_;
 };
 
 }  // namespace mapper_utils

@@ -66,7 +66,15 @@ karto::OccupancyGrid * SMapper::getOccupancyGrid(const double & resolution)
   karto::OccupancyGrid * occ_grid = nullptr;
   return karto::OccupancyGrid::CreateFromScans(
     mapper_->GetAllProcessedScans(),
-    resolution, (kt_int32u)mapper_->getParamMinPassThrough(), (kt_double)mapper_->getParamOccupancyThreshold());
+    resolution, (kt_int32u)mapper_->getParamMinPassThrough(),
+    (kt_double)mapper_->getParamOccupancyThreshold(), intensity_config_);
+}
+
+/*****************************************************************************/
+const karto::IntensityGridConfig & SMapper::getIntensityConfig() const
+/*****************************************************************************/
+{
+  return intensity_config_;
 }
 
 /*****************************************************************************/
@@ -370,6 +378,66 @@ void SMapper::configure(const NodeT & node)
   }
   node->get_parameter("occupancy_threshold", occupancy_threshold);
   mapper_->setParamOccupancyThreshold(occupancy_threshold);
+
+  // Intensity (reflectivity) map, built alongside the occupancy grid
+  bool enable_intensity_map = false;
+  if (!node->has_parameter("enable_intensity_map")) {
+    node->declare_parameter("enable_intensity_map", enable_intensity_map);
+  }
+  node->get_parameter("enable_intensity_map", enable_intensity_map);
+
+  double min_laser_intensity = 0.0;
+  if (!node->has_parameter("min_laser_intensity")) {
+    node->declare_parameter("min_laser_intensity", min_laser_intensity);
+  }
+  node->get_parameter("min_laser_intensity", min_laser_intensity);
+
+  double max_laser_intensity = 255.0;
+  if (!node->has_parameter("max_laser_intensity")) {
+    node->declare_parameter("max_laser_intensity", max_laser_intensity);
+  }
+  node->get_parameter("max_laser_intensity", max_laser_intensity);
+
+  int intensity_min_count = 1;
+  if (!node->has_parameter("intensity_min_count")) {
+    node->declare_parameter("intensity_min_count", intensity_min_count);
+  }
+  node->get_parameter("intensity_min_count", intensity_min_count);
+
+  std::string intensity_strategy = "mean";
+  if (!node->has_parameter("intensity_strategy")) {
+    node->declare_parameter("intensity_strategy", intensity_strategy);
+  }
+  node->get_parameter("intensity_strategy", intensity_strategy);
+
+  if (max_laser_intensity <= min_laser_intensity) {
+    RCLCPP_WARN(node->get_logger(),
+      "max_laser_intensity (%f) must be greater than min_laser_intensity (%f). "
+      "Using [0, 255].", max_laser_intensity, min_laser_intensity);
+    min_laser_intensity = 0.0;
+    max_laser_intensity = 255.0;
+  }
+  if (intensity_min_count < 1) {
+    RCLCPP_WARN(node->get_logger(), "intensity_min_count must be >= 1. Using 1.");
+    intensity_min_count = 1;
+  }
+
+  intensity_config_.enabled = enable_intensity_map;
+  intensity_config_.minIntensity = min_laser_intensity;
+  intensity_config_.maxIntensity = max_laser_intensity;
+  intensity_config_.minCount = static_cast<kt_int32u>(intensity_min_count);
+  if (intensity_strategy == "mean") {
+    intensity_config_.strategy = karto::IntensityStrategy_Mean;
+  } else if (intensity_strategy == "max") {
+    intensity_config_.strategy = karto::IntensityStrategy_Max;
+  } else if (intensity_strategy == "latest") {
+    intensity_config_.strategy = karto::IntensityStrategy_Latest;
+  } else {
+    RCLCPP_WARN(node->get_logger(),
+      "Unknown intensity_strategy '%s' (valid: mean, max, latest). Using mean.",
+      intensity_strategy.c_str());
+    intensity_config_.strategy = karto::IntensityStrategy_Mean;
+  }
 }
 
 /*****************************************************************************/

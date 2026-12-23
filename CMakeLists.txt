@@ -187,6 +187,11 @@ add_executable(merge_maps_kinematic src/merge_maps_kinematic.cpp)
 target_link_libraries(merge_maps_kinematic kartoSlamToolbox toolbox_common)
 
 #### testing
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(intensity_grid_test test/intensity_grid_test.cpp)
+  target_link_libraries(intensity_grid_test kartoSlamToolbox ${Boost_LIBRARIES})
+endif()
 #if(BUILD_TESTING)
 #  find_package(ament_cmake_gtest REQUIRED)
 #  find_package(ament_lint_auto REQUIRED)
