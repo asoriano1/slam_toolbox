@@ -410,6 +410,18 @@ void SMapper::configure(const NodeT & node)
   }
   node->get_parameter("intensity_strategy", intensity_strategy);
 
+  // Range correction table (relative intensity of a same material at each distance).
+  // The localizer must use the same table.
+  std::vector<double> intensity_range_points, intensity_range_gains;
+  if (!node->has_parameter("intensity_range_points")) {
+    node->declare_parameter("intensity_range_points", intensity_range_points);
+  }
+  node->get_parameter("intensity_range_points", intensity_range_points);
+  if (!node->has_parameter("intensity_range_gains")) {
+    node->declare_parameter("intensity_range_gains", intensity_range_gains);
+  }
+  node->get_parameter("intensity_range_gains", intensity_range_gains);
+
   if (max_laser_intensity <= min_laser_intensity) {
     RCLCPP_WARN(node->get_logger(),
       "max_laser_intensity (%f) must be greater than min_laser_intensity (%f). "
@@ -426,6 +438,16 @@ void SMapper::configure(const NodeT & node)
   intensity_config_.minIntensity = min_laser_intensity;
   intensity_config_.maxIntensity = max_laser_intensity;
   intensity_config_.minCount = static_cast<kt_int32u>(intensity_min_count);
+  intensity_config_.rangePoints = intensity_range_points;
+  intensity_config_.rangeGains = intensity_range_gains;
+  if (!intensity_config_.IsRangeTableValid()) {
+    RCLCPP_WARN(node->get_logger(),
+      "Invalid intensity range table: intensity_range_points must increase, "
+      "intensity_range_gains must be positive and both must have the same size. "
+      "Range correction disabled.");
+    intensity_config_.rangePoints.clear();
+    intensity_config_.rangeGains.clear();
+  }
   if (intensity_strategy == "mean") {
     intensity_config_.strategy = karto::IntensityStrategy_Mean;
   } else if (intensity_strategy == "max") {

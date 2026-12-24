@@ -122,6 +122,25 @@ TEST_F(IntensityGridTest, meanStrategyNormalizesOccupiedCells)
   EXPECT_LT(intensityAt(grid.get(), 1.0, 0.0), 0.0);
 }
 
+TEST_F(IntensityGridTest, rangeCorrection)
+{
+  scans_.push_back(makeScan(laser_name_, 50.0, 200.0));
+  karto::IntensityGridConfig config;
+  config.enabled = true;
+  config.maxIntensity = 1000.0;
+  config.rangePoints = {1.0, 3.0};
+  config.rangeGains = {1.0, 0.5};
+  EXPECT_NEAR(config.GetRangeGain(2.0), 0.75, 1e-9);
+  EXPECT_NEAR(config.GetRangeGain(0.5), 1.0, 1e-9);
+  EXPECT_NEAR(config.GetRangeGain(9.0), 0.5, 1e-9);
+  std::unique_ptr<karto::OccupancyGrid> grid(
+    karto::OccupancyGrid::CreateFromScans(scans_, kResolution, 0, 0.1, config));
+  // the reflector is 2 m away: 200 / 0.75 / 1000
+  EXPECT_NEAR(intensityAt(grid.get(), 2.0, 0.0), 0.2667, 2e-3);
+  config.rangeGains = {1.0};
+  EXPECT_FALSE(config.IsRangeTableValid());
+}
+
 TEST_F(IntensityGridTest, strategiesAndClamping)
 {
   scans_.push_back(makeScan(laser_name_, 20.0, 300.0));  // 300 clamped to max

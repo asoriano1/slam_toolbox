@@ -5991,6 +5991,47 @@ struct IntensityGridConfig
   // minimum number of readings that must end in a cell for its intensity to be reported
   kt_int32u minCount = 1;
   IntensityStrategy strategy = IntensityStrategy_Mean;
+  // Range correction: relative intensity of a same material at each distance (increasing).
+  // Readings are divided by the interpolated gain (constant outside the table).
+  // Empty: no correction.
+  std::vector<kt_double> rangePoints;
+  std::vector<kt_double> rangeGains;
+
+  /**
+   * Whether the range correction table is valid (an empty one is)
+   */
+  kt_bool IsRangeTableValid() const
+  {
+    if (rangePoints.size() != rangeGains.size()) {
+      return false;
+    }
+    for (size_t i = 0; i < rangePoints.size(); i++) {
+      if (!(rangeGains[i] > 0.0) || (i > 0 && !(rangePoints[i] > rangePoints[i - 1]))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Expected relative intensity at a distance (1 without a correction table)
+   */
+  kt_double GetRangeGain(kt_double range) const
+  {
+    if (rangePoints.empty()) {
+      return 1.0;
+    }
+    if (range <= rangePoints.front()) {
+      return rangeGains.front();
+    }
+    for (size_t i = 1; i < rangePoints.size(); i++) {
+      if (range <= rangePoints[i]) {
+        const kt_double t = (range - rangePoints[i - 1]) / (rangePoints[i] - rangePoints[i - 1]);
+        return rangeGains[i - 1] + t * (rangeGains[i] - rangeGains[i - 1]);
+      }
+    }
+    return rangeGains.back();
+  }
 };
 
 class OccupancyGrid : public Grid<kt_int8u>
@@ -6134,6 +6175,9 @@ public:
     m_IntensityConfig = rConfig;
     if (m_IntensityConfig.maxIntensity <= m_IntensityConfig.minIntensity) {
       throw Exception("Intensity layer: maxIntensity must be greater than minIntensity");
+    }
+    if (!m_IntensityConfig.IsRangeTableValid()) {
+      throw Exception("Intensity layer: invalid range correction table");
     }
     if (m_IntensityConfig.enabled && m_pCellIntensity == NULL) {
       kt_double resolution = 1.0 / GetCoordinateConverter()->GetScale();
@@ -6390,7 +6434,8 @@ protected:
       }
 
       if (pIntensities != NULL && isEndPointValid) {
-        AddIntensity(point, pIntensities[pointIndex]);
+        AddIntensity(
+          point, pIntensities[pointIndex] / m_IntensityConfig.GetRangeGain(rangeReading));
       }
 
       pointIndex++;
@@ -6447,7 +6492,7 @@ protected:
   /**
    * Accumulates an intensity reading in the cell that contains the given (end) point
    * @param rWorldPoint
-   * @param intensity raw sensor intensity
+   * @param intensity sensor intensity, already corrected for the range
    */
   void AddIntensity(const Vector2<kt_double> & rWorldPoint, kt_double intensity)
   {
