@@ -148,7 +148,7 @@ target_link_libraries(ceres_solver_plugin "${cpp_typesupport_target}")
 pluginlib_export_plugin_description_file(slam_toolbox solver_plugins.xml)
 
 #### Tool lib for mapping
-add_library(toolbox_common src/slam_toolbox_common.cpp src/map_saver.cpp src/loop_closure_assistant.cpp src/laser_utils.cpp src/slam_mapper.cpp)
+add_library(toolbox_common src/slam_toolbox_common.cpp src/map_saver.cpp src/loop_closure_assistant.cpp src/laser_utils.cpp src/slam_mapper.cpp src/intensity_calibration.cpp)
 ament_target_dependencies(toolbox_common
   ${dependencies}
 )
@@ -191,6 +191,9 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(intensity_grid_test test/intensity_grid_test.cpp)
   target_link_libraries(intensity_grid_test kartoSlamToolbox ${Boost_LIBRARIES})
+  ament_add_gtest(intensity_calibration_test
+    test/intensity_calibration_test.cpp src/intensity_calibration.cpp)
+  target_link_libraries(intensity_calibration_test kartoSlamToolbox ${Boost_LIBRARIES})
 endif()
 #if(BUILD_TESTING)
 #  find_package(ament_cmake_gtest REQUIRED)

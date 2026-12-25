@@ -78,6 +78,43 @@ const karto::IntensityGridConfig & SMapper::getIntensityConfig() const
 }
 
 /*****************************************************************************/
+std::string SMapper::calibrateIntensity(
+  const double & resolution, const rclcpp::Logger & logger)
+/*****************************************************************************/
+{
+  double sigma = 0.0, reliable_range = 0.0;
+  std::unique_ptr<karto::OccupancyGrid> grid;
+  if (intensity_auto_calibration_) {
+    grid.reset(getOccupancyGrid(resolution));
+  }
+  if (grid) {
+    const intensity_calibration::Result result = intensity_calibration::calibrate(
+      mapper_->GetAllProcessedScans(), *grid, intensity_config_);
+    if (result.success) {
+      intensity_config_ = result.config;
+      sigma = result.sigma;
+      reliable_range = result.reliable_range;
+      RCLCPP_INFO(
+        logger, "Intensity map calibrated with %zu readings: limits [%.6g, %.6g], noise %.1f "
+        "of 100.", result.readings, result.config.minIntensity, result.config.maxIntensity,
+        sigma);
+      if (result.range_table_fitted) {
+        RCLCPP_INFO(logger, "Range correction reliable up to %.1f m.", reliable_range);
+      } else {
+        RCLCPP_WARN(
+          logger, "Not enough walls seen from several distances to fit the range correction: "
+          "keeping the configured one. Pass closer and farther from the walls.");
+      }
+    } else {
+      RCLCPP_WARN(
+        logger, "Could not calibrate the intensity map: %s. Using the configured values.",
+        result.error.c_str());
+    }
+  }
+  return intensity_calibration::toYaml(intensity_config_, sigma, reliable_range);
+}
+
+/*****************************************************************************/
 tf2::Transform SMapper::toTfPose(const karto::Pose2 & pose) const
 /*****************************************************************************/
 {
@@ -385,6 +422,13 @@ void SMapper::configure(const NodeT & node)
     node->declare_parameter("enable_intensity_map", enable_intensity_map);
   }
   node->get_parameter("enable_intensity_map", enable_intensity_map);
+
+  // Fit the range table, the limits and the noise when the map is saved
+  intensity_auto_calibration_ = true;
+  if (!node->has_parameter("intensity_auto_calibration")) {
+    node->declare_parameter("intensity_auto_calibration", intensity_auto_calibration_);
+  }
+  node->get_parameter("intensity_auto_calibration", intensity_auto_calibration_);
 
   double min_laser_intensity = 0.0;
   if (!node->has_parameter("min_laser_intensity")) {

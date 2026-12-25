@@ -330,6 +330,22 @@ The following settings and options are exposed to you. My default configuration 
 
 `occupancy_threshold` - Minimum ratio of beams hitting cell to beams passing through cell to be marked as occupied
 
+## Intensity Map Params
+
+`enable_intensity_map` - Whether to build an intensity (reflectivity) map alongside the occupancy map, published on `<map_name>_intensity` and saved as `<name>_intensity` by the `save_map` service. Default: false
+
+`intensity_auto_calibration` - Whether to calibrate the intensity map when it is saved with the `save_map` service: range correction table, limits and noise are fitted from the scans of the map. If there is not enough data, the values below are used. Default: true
+
+`min_laser_intensity`, `max_laser_intensity` - Raw intensities that map to 0 and 100. Used until the first calibration. Default: 0 and 255
+
+`intensity_range_points`, `intensity_range_gains` - Range correction table: distances and relative intensity of a same material at each one. Used until the first calibration. Default: empty, no correction
+
+`intensity_strategy` - How the readings of a cell are combined: `mean`, `max` or `latest`. Default: mean
+
+`intensity_min_count` - Minimum number of readings of a cell to report its intensity. Default: 1
+
+The calibration in use is written in the `intensity_calibration` block of `<name>_intensity.yaml`, that a localizer can read. The map server ignores it. Saving the maps directly with `map_saver_cli` neither calibrates nor writes it. The calibration assumes that all the scans come from the same laser model.
+
 # Install
 
 ROSDep will take care of the major things

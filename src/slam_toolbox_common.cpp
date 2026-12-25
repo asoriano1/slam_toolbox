@@ -131,8 +131,7 @@ CallbackReturn SlamToolbox::on_configure(const rclcpp_lifecycle::State &)
     tf_.get(), base_frame_, odom_frame_);
   scan_holder_ = std::make_unique<laser_utils::ScanHolder>(lasers_);
   if (use_map_saver_) {
-    map_saver_ = std::make_unique<map_saver::MapSaver>(shared_from_this(),
-        map_name_, intensity_map_name_);
+    map_saver_ = makeMapSaver();
   }
   closure_assistant_ =
     std::make_unique<loop_closure_assistant::LoopClosureAssistant>(
@@ -667,6 +666,23 @@ LaserRangeFinder * SlamToolbox::getLaser(
   }
 
   return lasers_[frame].getLaser();
+}
+
+/*****************************************************************************/
+std::unique_ptr<map_saver::MapSaver> SlamToolbox::makeMapSaver()
+/*****************************************************************************/
+{
+  return std::make_unique<map_saver::MapSaver>(
+    shared_from_this(), map_name_, intensity_map_name_,
+    [this]() {
+      std::string calibration;
+      {
+        boost::mutex::scoped_lock lock(smapper_mutex_);
+        calibration = smapper_->calibrateIntensity(resolution_, get_logger());
+      }
+      updateMap();
+      return calibration;
+    });
 }
 
 /*****************************************************************************/

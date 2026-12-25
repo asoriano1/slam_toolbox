@@ -16,8 +16,10 @@
 
 /* Author: Steven Macenski */
 
+#include <fstream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <regex>
 #include "slam_toolbox/map_saver.hpp"
 
@@ -28,9 +30,11 @@ namespace map_saver
 template<class NodeT>
 MapSaver::MapSaver(
   NodeT node, const std::string & map_name,
-  const std::string & intensity_map_name)
+  const std::string & intensity_map_name,
+  std::function<std::string()> prepare_intensity_map)
 : logger_(node->get_logger()), namespace_str_(node->get_namespace()),
-  map_name_(map_name), intensity_map_name_(intensity_map_name), received_map_(false)
+  map_name_(map_name), intensity_map_name_(intensity_map_name),
+  prepare_intensity_map_(std::move(prepare_intensity_map)), received_map_(false)
 /*****************************************************************************/
 {
   server_ = node->template create_service<slam_toolbox::srv::SaveMap>(
@@ -75,6 +79,12 @@ bool MapSaver::saveMapCallback(
     return false;
   }
 
+  // Before saving anything: both maps are published again with the calibration
+  std::string intensity_yaml;
+  if (!intensity_map_name_.empty() && prepare_intensity_map_) {
+    intensity_yaml = prepare_intensity_map_();
+  }
+
   std::string set_namespace;
   if (!namespace_str_.empty()) {
     set_namespace = " -r __ns:=" + namespace_str_;
@@ -84,7 +94,7 @@ bool MapSaver::saveMapCallback(
     RCLCPP_INFO(
       logger_,
       "SlamToolbox: Saving map as %s.", name.c_str());
-    int rc = system(("ros2 run nav2_map_server map_saver_cli -f " + name  + " --ros-args -p map_subscribe_transient_local:=true" + set_namespace).c_str());
+    int rc = system(("ros2 run nav2_map_server map_saver_cli -f " + name  + " --ros-args -p map_subscribe_transient_local:=true -p save_map_timeout:=5.0" + set_namespace).c_str());
     if (rc == 0) {
       response->result = response->RESULT_SUCCESS;
     } else {
@@ -94,7 +104,7 @@ bool MapSaver::saveMapCallback(
     RCLCPP_INFO(
       logger_,
       "SlamToolbox: Saving map in current directory.");
-    int rc = system(("ros2 run nav2_map_server map_saver_cli --ros-args -p map_subscribe_transient_local:=true" + set_namespace).c_str());
+    int rc = system(("ros2 run nav2_map_server map_saver_cli --ros-args -p map_subscribe_transient_local:=true -p save_map_timeout:=5.0" + set_namespace).c_str());
     if (rc == 0) {
       response->result = response->RESULT_SUCCESS;
     } else {
@@ -115,6 +125,18 @@ bool MapSaver::saveMapCallback(
       set_namespace).c_str());
     if (rc != 0) {
       response->result = response->RESULT_UNDEFINED_FAILURE;
+    } else if (!intensity_yaml.empty()) {
+      // The map is only valid with its calibration: both go in the same file. The map
+      // server ignores the keys it does not know.
+      std::ofstream file(intensity_name + ".yaml", std::ios::app);
+      file << "\n" << intensity_yaml;
+      file.close();
+      if (!file) {
+        RCLCPP_ERROR(
+          logger_, "SlamToolbox: Could not write the calibration to %s.yaml.",
+          intensity_name.c_str());
+        response->result = response->RESULT_UNDEFINED_FAILURE;
+      }
     }
   }
 
@@ -124,8 +146,10 @@ bool MapSaver::saveMapCallback(
 
 // explicit instantiation for the supported template types
 template MapSaver::MapSaver(
-  rclcpp::Node::SharedPtr, const std::string &, const std::string &);
+  rclcpp::Node::SharedPtr, const std::string &, const std::string &,
+  std::function<std::string()>);
 template MapSaver::MapSaver(
-  rclcpp_lifecycle::LifecycleNode::SharedPtr, const std::string &, const std::string &);
+  rclcpp_lifecycle::LifecycleNode::SharedPtr, const std::string &, const std::string &,
+  std::function<std::string()>);
 
 }  // namespace map_saver

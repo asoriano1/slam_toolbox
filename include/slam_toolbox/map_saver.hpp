@@ -19,6 +19,7 @@
 #ifndef SLAM_TOOLBOX__MAP_SAVER_HPP_
 #define SLAM_TOOLBOX__MAP_SAVER_HPP_
 
+#include <functional>
 #include <string>
 #include <memory>
 #include <chrono>
@@ -35,8 +36,12 @@ class MapSaver
 public:
   // intensity_map_name: topic of the intensity map, saved next to the occupancy map
   // (as <name>_intensity, raw mode). Empty to disable.
+  // prepare_intensity_map: called before saving, to calibrate and publish the intensity map.
+  // It returns the text to add to its YAML file.
   template<class NodeT>
-  MapSaver(NodeT node, const std::string & map_name, const std::string & intensity_map_name = "");
+  MapSaver(
+    NodeT node, const std::string & map_name, const std::string & intensity_map_name = "",
+    std::function<std::string()> prepare_intensity_map = nullptr);
 
 protected:
   bool saveMapCallback(
@@ -50,6 +55,7 @@ private:
   rclcpp::Service<slam_toolbox::srv::SaveMap>::SharedPtr server_;
   rclcpp::Subscription<nav_msgs::msg::OccupancyGrid>::SharedPtr sub_;
   std::string service_name_, map_name_, intensity_map_name_;
+  std::function<std::string()> prepare_intensity_map_;
   bool received_map_;
 };
 

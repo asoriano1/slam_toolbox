@@ -20,11 +20,13 @@
 #define SLAM_TOOLBOX__SLAM_MAPPER_HPP_
 
 #include <memory>
+#include <string>
 #include "geometry_msgs/msg/quaternion.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_lifecycle/lifecycle_node.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2/utils.h"
+#include "slam_toolbox/intensity_calibration.hpp"
 #include "slam_toolbox/toolbox_types.hpp"
 
 namespace mapper_utils
@@ -66,9 +68,15 @@ public:
   // configuration of the optional intensity (reflectivity) map
   const karto::IntensityGridConfig & getIntensityConfig() const;
 
+  // Calibrates the intensity map with the scans of the map (intensity_auto_calibration). If
+  // it can not, the configured values are kept.
+  // Returns the calibration in use, as text for the YAML file of the intensity map.
+  std::string calibrateIntensity(const double & resolution, const rclcpp::Logger & logger);
+
 protected:
   std::unique_ptr<karto::Mapper> mapper_;
   karto::IntensityGridConfig intensity_config_;
+  bool intensity_auto_calibration_{true};
 };
 
 }  // namespace mapper_utils
