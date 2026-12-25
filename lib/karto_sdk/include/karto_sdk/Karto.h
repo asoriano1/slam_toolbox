@@ -6212,8 +6212,10 @@ public:
     if (m_IntensityConfig.strategy == IntensityStrategy_Mean) {
       value /= static_cast<kt_double>(count);
     }
-    return (value - m_IntensityConfig.minIntensity) /
-           (m_IntensityConfig.maxIntensity - m_IntensityConfig.minIntensity);
+    // the sum of readings at the lower limit may round below it: it is not an unknown cell
+    return std::max(
+      0.0, (value - m_IntensityConfig.minIntensity) /
+      (m_IntensityConfig.maxIntensity - m_IntensityConfig.minIntensity));
   }
 
   /**

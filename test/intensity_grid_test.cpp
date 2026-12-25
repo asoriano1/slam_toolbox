@@ -180,6 +180,24 @@ TEST_F(IntensityGridTest, minCountAndDisabledLayer)
   EXPECT_LT(intensityAt(plain.get(), 2.0, 0.0), 0.0);
 }
 
+TEST_F(IntensityGridTest, theDarkestCellsAreKnown)
+{
+  for (int i = 0; i < 7; i++) {
+    scans_.push_back(makeScan(laser_name_, 20.0, 200.0));
+  }
+  karto::IntensityGridConfig config;
+  config.enabled = true;
+  config.maxIntensity = 27370.231;
+  // limits that are not exact in the single precision of the grid
+  for (const double limit : {7455.2508, 7471.6592, 1021.8301, 443.17, 533.99991}) {
+    config.minIntensity = limit;
+    std::unique_ptr<karto::OccupancyGrid> grid(
+      karto::OccupancyGrid::CreateFromScans(scans_, kResolution, 0, 0.1, config));
+    EXPECT_GE(intensityAt(grid.get(), 2.0, 0.0), 0.0) << limit;
+    EXPECT_NEAR(intensityAt(grid.get(), 2.0, 0.0), 0.0, 1e-6) << limit;
+  }
+}
+
 TEST_F(IntensityGridTest, scansWithoutIntensitiesAreIgnored)
 {
   scans_.push_back(makeScan(laser_name_, 20.0, 200.0, false));
